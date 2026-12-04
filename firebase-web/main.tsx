@@ -15,16 +15,13 @@ import '../app/access.css';
 import './style.css';
 
 type Step='entry'|'create'|'founderProfile'|'teamCode'|'ready'|'loading'|'configuration'|'login'|'verify'|'join'|'setupPin'|'unlock'|'reauth'|'error';
-const teamHistoryKey='shuttle-note:recent-team:v2:' + auth.app.options.projectId;
+const teamHistoryKey=(uid:string)=>'shuttle-note:recent-team:v3:'+auth.app.options.projectId+':'+uid;
 
-function rememberTeam(team:TeamSummary){
-  try{localStorage.setItem(teamHistoryKey,JSON.stringify({id:team.id,name:team.name}));}catch{/* Browser storage is optional. */}
+function rememberTeam(uid:string,teamId:string){
+  try{localStorage.setItem(teamHistoryKey(uid),teamId);}catch{/* Browser storage is optional. */}
 }
-function readRecentTeam():TeamSummary|null{
-  try{
-    const data=JSON.parse(localStorage.getItem(teamHistoryKey)??'null');
-    return typeof data?.id==='string'&&typeof data?.name==='string'?data:null;
-  }catch{return null;}
+function readRecentTeam(uid:string):string|null{
+  try{return localStorage.getItem(teamHistoryKey(uid));}catch{return null;}
 }
 
 function Gate(){
@@ -34,10 +31,9 @@ function Gate(){
   const [authMode,setAuthMode]=useState<'login'|'register'|'reset'>('login'),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[failures,setFailures]=useState(0);
   const freshLogin=useRef<string|null>(null),active=useRef(false),sequence=useRef(0),phase=useRef(step),accountMenu=useRef<HTMLDetailsElement>(null);
   const [teamName,setTeamName]=useState(''),[profileOpen,setProfileOpen]=useState(false);
-  const [teams,setTeams]=useState<TeamSummary[]>([]),[recentTeam,setRecentTeam]=useState(readRecentTeam);
+  const [teams,setTeams]=useState<TeamSummary[]>([]),[recentTeamId,setRecentTeamId]=useState<string|null>(null);
   const [joiningTeam,setJoiningTeam]=useState<TeamSummary|null>(null);
   const intent=useRef<'create'|'join'|null>(null);
-  const intendedTeam=useRef<string|null>(null);
   const currentTeamId=useRef<string|null>(null);
   const submittingCredentials=useRef(false);
   phase.current=step;
@@ -72,7 +68,7 @@ function Gate(){
     active.current=false;
     selectTeam(null);
     setUser(current);setViewer(null);setError('');clearPasswords();
-    setTeams([]);setJoiningTeam(null);
+    setTeams([]);setRecentTeamId(null);setJoiningTeam(null);
     if(!current){setStep('entry');return;}
     setEmail(current.email||'');setStep('loading');
     try{
@@ -83,11 +79,9 @@ function Gate(){
       const currentTeams=await listTeams();
       if(token!==sequence.current||current.uid!==auth.currentUser?.uid)return;
       setTeams(currentTeams);
-      const requested=currentTeams.find(team=>team.id===intendedTeam.current);
-      intendedTeam.current=null;
+      setRecentTeamId(readRecentTeam(current.uid));
       const next=intent.current;
       intent.current=null;
-      if(requested){await openTeam(requested);return;}
       if(next&&currentTeams.length>=TEAM_LIMIT){
         setError('所属できるのは3チームまでです。');
         setStep('entry');return;
@@ -95,7 +89,7 @@ function Gate(){
       setStep(next==='create'?'create':next==='join'?'teamCode':'entry');
     }catch(e){if(token===sequence.current){setError(message(e,'membership'));setStep('error');}}
   }
-  async function logout(){intent.current=null;intendedTeam.current=null;sequence.current++;active.current=false;freshLogin.current=null;setUnlocked(false);setViewer(null);setPhrase('');setPin('');clearPasswords();setNotice('');setProfileOpen(false);setTeamName('');await signOut(auth);}
+  async function logout(){intent.current=null;sequence.current++;active.current=false;freshLogin.current=null;setUnlocked(false);setViewer(null);setPhrase('');setPin('');clearPasswords();setNotice('');setProfileOpen(false);setTeamName('');await signOut(auth);}
   useEffect(()=>{
     if(!configured){setStep('configuration');return;}
     const unsubscribe=onAuthStateChanged(auth,current=>{
@@ -127,16 +121,11 @@ function Gate(){
     return()=>{document.removeEventListener('pointerdown',closeOutside);document.removeEventListener('keydown',closeEscape);};
   },[step]);
   function changeMode(mode:typeof authMode){setAuthMode(mode);clearPasswords();setError('');setNotice('');}
-  function openAccountForm(mode:'login'|'register',action:'create'|'join'|null=null,teamId:string|null=null){
+  function openAccountForm(mode:'login'|'register',action:'create'|'join'|null=null){
     intent.current=action;
-    intendedTeam.current=teamId;
     setPhrase('');setTeamName('');setEmail('');
     changeMode(mode);
     setStep('login');
-  }
-  function openRecentTeam(team:TeamSummary){
-    if(user&&auth.currentUser?.uid===user.uid){void openTeam(team);return;}
-    openAccountForm('login',null,team.id);
   }
   function beginTeamAction(action:'create'|'join'){
     if(teams.length>=TEAM_LIMIT)return;
@@ -227,10 +216,9 @@ function Gate(){
       if(token!==sequence.current||id!==auth.currentUser?.uid)throw new Error('入場状態が変わりました。もう一度確認してください。');
       const v=await loadViewer();
       if(token!==sequence.current||id!==auth.currentUser?.uid)throw new Error('入場状態が変わりました。もう一度確認してください。');
-      if(v.teamHistoryId&&v.teamName){
-        const team={id:v.teamHistoryId,name:v.teamName};
-        rememberTeam(team);
-        setRecentTeam(team);
+      if(v.teamHistoryId){
+        rememberTeam(id,v.teamHistoryId);
+        setRecentTeamId(v.teamHistoryId);
       }
       setViewer(v);active.current=true;setUnlocked(true);setPin('');setConfirmPin('');setPhrase('');clearPasswords();setStep('ready');freshLogin.current=null;
     }catch(e){setError(message(e));}finally{setBusy(false);}
@@ -247,6 +235,8 @@ function Gate(){
       </div>
     </div>
     <details className="firebase-account-menu" ref={accountMenu}><summary aria-label="アカウントのメニュー"><span aria-hidden="true">•••</span></summary><div className="firebase-account-actions"><button className="text-button" onClick={()=>void route(auth.currentUser)}>チーム選択に戻る</button><button className="text-button" onClick={()=>{if(accountMenu.current)accountMenu.current.open=false;if(confirm('未保存の入力は失われます。ロックしますか？'))lock();}}>ロック</button><button className="text-button" onClick={()=>{if(accountMenu.current)accountMenu.current.open=false;if(confirm('未保存の入力は失われます。ログアウトしますか？'))void logout().catch(e=>setError(message(e)));}}>ログアウト</button></div></details></div>;
+  const recentTeam=teams.find(team=>team.id===recentTeamId);
+  const orderedTeams=recentTeam?[recentTeam,...teams.filter(team=>team.id!==recentTeamId)]:teams;
   if(step==='ready'&&viewer)return <AccessContext.Provider value={{viewer,controls:accountControls}}><TeamApp key={viewer.teamHistoryId??viewer.id}/></AccessContext.Provider>;
   const pinField=(label:string,value:string,change:(value:string)=>void)=><label>{label}<input className="access-pin" type="password" inputMode="numeric" pattern="[0-9]{4}" minLength={4} maxLength={4} required autoComplete="off" value={value} onChange={e=>change(e.target.value.replace(/[^0-9]/g,''))}/></label>;
   const passwordField=(label:string,value:string,change:(value:string)=>void,newPassword=false)=><label>{label}<input type="password" required minLength={newPassword?8:undefined} autoComplete={newPassword?'new-password':'current-password'} value={value} onChange={e=>change(e.target.value)}/></label>;
@@ -255,12 +245,11 @@ function Gate(){
     {step==='loading'?<p role="status">入場情報を確認しています…</p>:step==='configuration'?<><h2>公開の準備中です</h2><p>チームの接続設定が済むと利用できます。記録はまだ送信されません。</p></>:step==='entry'?<>
       <h2>{user?'所属チーム':'チームの入口'}</h2>
       {user&&<p className="access-description">所属チーム {teams.length}/{TEAM_LIMIT}</p>}
-      {recentTeam&&(!user||teams.some(team=>team.id===recentTeam.id))&&
-        <button className="secondary access-submit recent-team" onClick={()=>openRecentTeam(teams.find(team=>team.id===recentTeam.id)??recentTeam)}>
-          <span>前回利用したチーム</span><strong>{recentTeam.name}</strong>
-        </button>}
-      {teams.filter(team=>team.id!==recentTeam?.id).map(team=>
-        <button className="secondary access-submit recent-team" key={team.id} onClick={()=>openRecentTeam(team)}>{team.name}</button>
+      {user&&orderedTeams.map(team=>
+        <button className="secondary access-submit recent-team" key={team.id} onClick={()=>void openTeam(team)}>
+          <strong>{team.name}</strong>
+          {team.id===recentTeamId&&<span>前回利用</span>}
+        </button>
       )}
       <button className="primary access-submit" disabled={teams.length>=TEAM_LIMIT} onClick={()=>beginTeamAction('join')}>チームに参加する</button>
       <button className="secondary access-submit" disabled={teams.length>=TEAM_LIMIT} onClick={()=>beginTeamAction('create')}>チームを作成する</button>
