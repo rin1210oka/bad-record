@@ -49,4 +49,3 @@ jobs:
           service_account: github-deploy@match-record-8ac41.iam.gserviceaccount.com
       - name: Deploy to Firebase
         run: npx --no-install firebase deploy --project match-record-8ac41 --only firestore:rules,firestore:indexes,hosting --non-interactive
-
