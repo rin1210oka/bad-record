@@ -241,7 +241,7 @@ function Gate(){
   const pinField=(label:string,value:string,change:(value:string)=>void)=><label>{label}<input className="access-pin" type="password" inputMode="numeric" pattern="[0-9]{4}" minLength={4} maxLength={4} required autoComplete="off" value={value} onChange={e=>change(e.target.value.replace(/[^0-9]/g,''))}/></label>;
   const passwordField=(label:string,value:string,change:(value:string)=>void,newPassword=false)=><label>{label}<input type="password" required minLength={newPassword?8:undefined} autoComplete={newPassword?'new-password':'current-password'} value={value} onChange={e=>change(e.target.value)}/></label>;
   return <div className="access-shell"><div className="access-brand"><span className="access-brand-symbol" aria-hidden="true">↗</span><span>Shuttle Note<small>TEAM MATCH JOURNAL</small></span></div><div className="access-layout"><div className="access-court" aria-hidden="true"><span/><i/></div><section className="access-card" aria-label="チームへの入場">
-    <span className="access-step">YOUR TEAM, YOUR JOURNAL</span>{configured&&import.meta.env.DEV&&<p className="access-notice" role="status">公開先のFirebaseに接続しています。確認メールは入力したアドレスに届きます。</p>}
+    <span className="access-step">YOUR TEAM, YOUR JOURNAL</span>
     {step==='loading'?<p role="status">入場情報を確認しています…</p>:step==='configuration'?<><h2>公開の準備中です</h2><p>チームの接続設定が済むと利用できます。記録はまだ送信されません。</p></>:step==='entry'?<>
       <h2>{user?'所属チーム':'チームの入口'}</h2>
       {user&&<p className="access-description">所属チーム {teams.length}/{TEAM_LIMIT}</p>}
