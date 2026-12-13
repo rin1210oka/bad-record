@@ -37,7 +37,7 @@ const conflict=()=>new TeamError('別の画面で更新されました。入力�
 const feedbackRef=(uid:string,id:string)=>teamDoc('privateUsers',uid,'feedback',id);
 function uid(){if(!auth.currentUser)throw new TeamError('メールアドレスとパスワードでログインしてください。',401);return auth.currentUser.uid;}
 function captureSession(){return {epoch:sessionEpoch,id:uid(),teamId:selectedTeam};}
-function assertSession(scope:ReturnType<typeof captureSession>){if(scope.epoch!==sessionEpoch||auth.currentUser?.uid!==scope.id)throw new TeamError('入場状態が変わりました。もう一度ロックを解除してください。',401);}
+function assertSession(scope:ReturnType<typeof captureSession>){if(scope.epoch!==sessionEpoch||auth.currentUser?.uid!==scope.id)throw new TeamError('入場状態が変わりました。もう一度チームを選択してください。',401);}
 export async function membership(){
   const scope=captureSession();
   try{const snap=await getDoc(teamDoc('memberships',scope.id));assertSession(scope);return snap.exists()?snap.data():null;}
@@ -330,7 +330,7 @@ async function latestFeedbackGoal(){
   }
 }
 export async function firebaseRequest<T>(url:string,method:string,raw?:unknown):Promise<T>{
-  if(!unlocked)throw new TeamError('4桁PINでロックを解除してください。',401);
+  if(!unlocked)throw new TeamError('チームを選択してください。',401);
   const scope=captureSession();
   const body=(raw||{}) as Row;let value:unknown;
   try{
@@ -349,7 +349,7 @@ export async function firebaseRequest<T>(url:string,method:string,raw?:unknown):
     else if(/^\/api\/matches\/[^/]+$/.test(url))value=await writeMatch(body,url.split('/')[3],method==='DELETE');
     else throw new TeamError('この操作には対応していません。');
     assertSession(scope);
-    if(!unlocked)throw new TeamError('ロックされています。',401);
+    if(!unlocked)throw new TeamError('チームを選択してください。',401);
     return value as T;
   }catch(error){
     if(error instanceof TeamError)throw error;

@@ -31,13 +31,13 @@ Webアプリの公開設定は `.env.firebase.example` を参考に `.env.local`
 - `npm start`：ビルド済み画面をローカルで確認
 - `npm run typecheck`：TypeScriptの型確認
 - `npm run test:domain`：勝敗・学年・並び順などのテスト
-- `npm run test:firebase`：権限・保存・PIN・復元のテスト（Java 21以上が必要）
+- `npm run test:firebase`：権限・保存・復元のテスト（Java 21以上が必要）
 - `npm test`：両方のテストを実行
 - `npm run deploy`：Firebaseへ公開（所有者のFirebase CLIログインが必要）
 
 ## ファイル構成
 
-- `firebase-web/`：入場、メール・パスワード認証、端末PIN、Firestoreの保存処理
+- `firebase-web/`：入場、メール・パスワード認証、Firestoreの保存処理
 - `app/`：試合・メンバー・振り返りの画面とCSS
 - `lib/`：入力検証、勝敗・学年・成績の計算、共通型
 - `firestore.rules`：本人限定アクセスと保存内容の検証
