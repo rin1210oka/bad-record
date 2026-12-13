@@ -10,7 +10,7 @@
 .email-auth-links{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:14px}.email-auth-links button{min-height:44px;text-align:left}.access-email{display:block;overflow-wrap:anywhere;margin:8px 0}.access-notice{padding:12px 14px;margin-top:16px;border:1px solid #d4e1c3;background:#f0f5e8;color:#405a36;border-radius:6px;font-size:12px;line-height:1.8}.access-form input[type=email],.access-form input[type=password]{font-size:16px}.access-form fieldset{min-width:0}
 
 .recent-team{display:block;margin-bottom:14px;padding:12px 14px;text-align:left;overflow-wrap:anywhere}
-.recent-team span,.recent-team strong,.access-team-name{display:block}
+.recent-team span,.recent-team strong{display:block}
 .recent-team span{font-size:11px;font-weight:400}
 .recent-team strong{font-size:14px}
 
@@ -33,3 +33,6 @@
     padding-block: 12px;
   }
 }
+
+.access-account{margin:12px 0 0;color:var(--forest);font-size:14px;overflow-wrap:anywhere}
+.access-team-actions{display:grid;gap:8px;margin-top:16px}

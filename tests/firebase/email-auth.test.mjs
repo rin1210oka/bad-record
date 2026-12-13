@@ -24,18 +24,18 @@ beforeEach(async()=>{await env.clearFirestore();app=initializeApp({projectId:'de
 afterEach(async()=>{store?.setUnlocked(false);await signOut(auth);await deleteApp(app);delete globalThis.__emailStore;});
 const address=()=>crypto.randomUUID()+'@school.example';
 const profile={name:'アオキ',group:'',status:'active',hasTeamHistory:true,stageMode:'cohort',cohortYear:2026,generation:80};
-test('初回メール確認前は参加も閲覧もできず、確認後は自己登録と本人のフィードバックを保存できる',async()=>{const user=await api.createEmailAccount(auth,address(),password,password);assert.equal(user.emailVerified,false);assert.equal(await api.passwordSession(user),true);await assertFails(getDocs(collection(db,'players')));await assertFails(getDocs(collection(db,'matches')));await assertFails(getDocs(collection(db,'privateUsers',user.uid,'feedback')));await assert.rejects(store.joinTeam(phrase,profile));await verify(user);await store.joinTeam(phrase,profile);store.setUnlocked(true);const data=await store.firebaseRequest('/api/team','GET');assert.equal(data.viewer.memberId,'self-'+user.uid);const {member}=await store.firebaseRequest('/api/members','POST',{...profile,name:'イノウエ',hasTeamHistory:false});const id=crypto.randomUUID();await store.firebaseRequest('/api/matches','POST',{id,date:'2026-11-12',category:'ゲーム練',event:'',discipline:'シングルス',opponentType:'internal',sideAIds:[data.viewer.memberId],sideBIds:[member.id],opponents:[],scores:[[15,9]],memo:''});await store.firebaseRequest('/api/matches/'+id+'/feedback','PUT',{version:0,goodPoints:'自分だけの文章',improvements:'',nextAction:''});assert.equal((await store.firebaseRequest('/api/matches/'+id+'/feedback','GET')).feedback.goodPoints,'自分だけの文章');const m=await getDoc(doc(db,'memberships',user.uid));assert.equal(m.data().playerId,'self-'+user.uid);});
-test('確認済み学校メールは再ログインで受信確認を要求せず、UIDと参加情報が変わらない',async()=>{const email=address(),user=await api.createEmailAccount(auth,email,password,password);await verify(user);await store.joinTeam(phrase,profile);const uid=user.uid,count=(await codes(email)).length;await signOut(auth);const again=await api.loginWithEmail(auth,email,password);assert.equal(again.uid,uid);assert.equal(again.emailVerified,true);assert.equal((await getIdTokenResult(again)).claims.firebase.sign_in_provider,'password');assert.equal((await codes(email)).length,count);assert.equal((await store.membership()).playerId,'self-'+uid);});
-test('間違ったパスワード・短い新パスワード・確認不一致では登録や再認証を進めない',async()=>{const email=address();await assert.rejects(api.createEmailAccount(auth,email,'1234','1234'),/8文字/);await assert.rejects(api.createEmailAccount(auth,email,password,'different'),/一致/);assert.equal(auth.currentUser,null);const user=await api.createEmailAccount(auth,email,password,password);await verify(user);await assert.rejects(api.reauthenticateEmail(user,'wrong-password'));await api.reauthenticateEmail(user,password);await signOut(auth);await assert.rejects(api.loginWithEmail(auth,email,'wrong-password'));});
-test('登録メールを受信できる場合の再設定は同じUIDを維持し、古いパスワードを使えなくする',async()=>{const email=address(),user=await api.createEmailAccount(auth,email,password,password);await verify(user);const uid=user.uid;await signOut(auth);await api.sendRecoveryEmail(auth,email);const reset=(await codes(email)).filter(c=>c.requestType==='PASSWORD_RESET').at(-1);assert.ok(reset);const changed='Changed-app-password-43';await confirmPasswordReset(auth,reset.oobCode,changed);await assert.rejects(api.loginWithEmail(auth,email,password));assert.equal((await api.loginWithEmail(auth,email,changed)).uid,uid);});
+test('初回メール確認前は参加も閲覧もできず、確認後は自己登録と本人のフィードバックを保存できる',async()=>{const user=await api.createEmailAccount(auth,address(),password,password,'りん');assert.equal(user.emailVerified,false);assert.equal(await api.passwordSession(user),true);await assertFails(getDocs(collection(db,'players')));await assertFails(getDocs(collection(db,'matches')));await assertFails(getDocs(collection(db,'privateUsers',user.uid,'feedback')));await assert.rejects(store.joinTeam(phrase,profile));await verify(user);await store.joinTeam(phrase,profile);store.setUnlocked(true);const data=await store.firebaseRequest('/api/team','GET');assert.equal(data.viewer.memberId,'self-'+user.uid);const {member}=await store.firebaseRequest('/api/members','POST',{...profile,name:'イノウエ',hasTeamHistory:false});const id=crypto.randomUUID();await store.firebaseRequest('/api/matches','POST',{id,date:'2026-11-12',category:'ゲーム練',event:'',discipline:'シングルス',opponentType:'internal',sideAIds:[data.viewer.memberId],sideBIds:[member.id],opponents:[],scores:[[15,9]],memo:''});await store.firebaseRequest('/api/matches/'+id+'/feedback','PUT',{version:0,goodPoints:'自分だけの文章',improvements:'',nextAction:''});assert.equal((await store.firebaseRequest('/api/matches/'+id+'/feedback','GET')).feedback.goodPoints,'自分だけの文章');const m=await getDoc(doc(db,'memberships',user.uid));assert.equal(m.data().playerId,'self-'+user.uid);});
+test('確認済み学校メールは再ログインで受信確認を要求せず、UID・ニックネーム・参加情報が変わらない',async()=>{const email=address(),user=await api.createEmailAccount(auth,email,password,password,'りん');await verify(user);await store.joinTeam(phrase,profile);const uid=user.uid,count=(await codes(email)).length;await signOut(auth);const again=await api.loginWithEmail(auth,email,password);assert.equal(again.uid,uid);assert.equal(again.displayName,'りん');assert.equal(again.emailVerified,true);assert.equal((await getIdTokenResult(again)).claims.firebase.sign_in_provider,'password');assert.equal((await codes(email)).length,count);assert.equal((await store.membership()).playerId,'self-'+uid);});
+test('空のニックネームや無効なパスワードでは登録・ログインを進めない',async()=>{const email=address();await assert.rejects(api.createEmailAccount(auth,email,'1234','1234','りん'),/8文字/);await assert.rejects(api.createEmailAccount(auth,email,password,'different','りん'),/一致/);await assert.rejects(api.createEmailAccount(auth,email,password,password,'  '),/ニックネーム/);assert.equal(auth.currentUser,null);const user=await api.createEmailAccount(auth,email,password,password,'りん');await verify(user);await signOut(auth);await assert.rejects(api.loginWithEmail(auth,email,'wrong-password'));});
+test('登録メールを受信できる場合の再設定は同じUIDを維持し、古いパスワードを使えなくする',async()=>{const email=address(),user=await api.createEmailAccount(auth,email,password,password,'りん');await verify(user);const uid=user.uid;await signOut(auth);await api.sendRecoveryEmail(auth,email);const reset=(await codes(email)).filter(c=>c.requestType==='PASSWORD_RESET').at(-1);assert.ok(reset);const changed='Changed-app-password-43';await confirmPasswordReset(auth,reset.oobCode,changed);await assert.rejects(api.loginWithEmail(auth,email,password));assert.equal((await api.loginWithEmail(auth,email,changed)).uid,uid);});
 
-test('旧Google用ルールの不一致を合言葉エラーと区別し、メール用ルール反映後は同じアカウントで参加できる',async()=>{const user=await api.createEmailAccount(auth,address(),password,password);await verify(user);const modern=fs.readFileSync('firestore.rules','utf8'),old=modern.replace("sign_in_provider == 'password'","sign_in_provider == 'google.com'");const legacy=await initializeTestEnvironment({projectId:'demo-shuttle-note',firestore:{rules:old,host:'127.0.0.1',port:8080}});try{await assert.rejects(store.membership(),error=>error.code==='membership_access_denied'&&error.message.includes('保存ルール')&&!error.message.includes('合言葉'));await assertFails(getDocs(collection(db,'players')));}finally{const restored=await initializeTestEnvironment({projectId:'demo-shuttle-note',firestore:{rules:modern,host:'127.0.0.1',port:8080}});await legacy.cleanup();await restored.cleanup();}assert.equal(await store.membership(),null);await assert.rejects(store.verifyJoinCode('incorrect-phrase'),error=>error.code==='join_code_denied');assert.equal(await store.verifyJoinCode(phrase),'テスト部');assert.deepEqual(await store.loadJoinRoster(),[]);await store.joinTeam(phrase,profile);assert.equal((await store.membership()).playerId,'self-'+user.uid);});
+test('旧Google用ルールの不一致を合言葉エラーと区別し、メール用ルール反映後は同じアカウントで参加できる',async()=>{const user=await api.createEmailAccount(auth,address(),password,password,'りん');await verify(user);const modern=fs.readFileSync('firestore.rules','utf8'),old=modern.replace("sign_in_provider == 'password'","sign_in_provider == 'google.com'");const legacy=await initializeTestEnvironment({projectId:'demo-shuttle-note',firestore:{rules:old,host:'127.0.0.1',port:8080}});try{await assert.rejects(store.membership(),error=>error.code==='membership_access_denied'&&error.message.includes('保存ルール')&&!error.message.includes('合言葉'));await assertFails(getDocs(collection(db,'players')));}finally{const restored=await initializeTestEnvironment({projectId:'demo-shuttle-note',firestore:{rules:modern,host:'127.0.0.1',port:8080}});await legacy.cleanup();await restored.cleanup();}assert.equal(await store.membership(),null);await assert.rejects(store.verifyJoinCode('incorrect-phrase'),error=>error.code==='join_code_denied');assert.equal(await store.verifyJoinCode(phrase),'テスト部');assert.deepEqual(await store.loadJoinRoster(),[]);await store.joinTeam(phrase,profile);assert.equal((await store.membership()).playerId,'self-'+user.uid);});
 
 test('メール確認後にチームを作成し、再ログインから選手登録を再開できる',async()=>{
   await env.clearFirestore();
   const email=address();
   await env.withSecurityRulesDisabled(c=>setDoc(doc(c.firestore(),'setup','founder'),{email}));
-  const founder=await api.createEmailAccount(auth,email,password,password);
+  const founder=await api.createEmailAccount(auth,email,password,password,'りん');
   await assert.rejects(store.createTeam('テスト部',phrase));
   await verify(founder);
   assert.equal(await store.isDesignatedFounder(),true);
@@ -48,7 +48,7 @@ test('メール確認後にチームを作成し、再ログインから選手�
   assert.equal((await store.viewer()).teamName,'テスト部');
 
   await signOut(auth);
-  const member=await api.createEmailAccount(auth,address(),password,password);
+  const member=await api.createEmailAccount(auth,address(),password,password,'りん');
   await verify(member);
   await assert.rejects(store.verifyJoinCode('incorrect-phrase'));
   assert.equal(await store.verifyJoinCode(phrase),'テスト部');
@@ -60,7 +60,7 @@ test('メール確認後にチームを作成し、再ログインから選手�
 
 test('メール確認した誰でもチームを作れ、参加と作成を合わせて3チームに制限される',async()=>{
   const firstEmail=address();
-  const first=await api.createEmailAccount(auth,firstEmail,password,password);
+  const first=await api.createEmailAccount(auth,firstEmail,password,password,'りん');
   await assert.rejects(store.createCommunity('作成できない部','unverified-code'));
   await verify(first);
   const firstTeam=await store.createCommunity('バドミントン部','first-team-code');
@@ -70,7 +70,7 @@ test('メール確認した誰でもチームを作れ、参加と作成を合�
   store.selectTeam(null);
   await signOut(auth);
 
-  const second=await api.createEmailAccount(auth,address(),password,password);
+  const second=await api.createEmailAccount(auth,address(),password,password,'りん');
   await verify(second);
   assert.deepEqual(await store.listTeams(),[]);
   assert.equal(await store.findTeamByCode('first-team-code'),firstTeam.id);
@@ -106,7 +106,7 @@ test('メール確認した誰でもチームを作れ、参加と作成を合�
 
 test('名簿との紐づけ承認でも3チームを超えず、拒否時に選手は未連携のまま残る',async()=>{
   const ownerEmail=address(),joiningEmail=address();
-  const owner=await api.createEmailAccount(auth,ownerEmail,password,password);
+  const owner=await api.createEmailAccount(auth,ownerEmail,password,password,'りん');
   await verify(owner);
   const target=await store.createCommunity('受け入れ先','link-limit-code');
   store.selectTeam(target.id);
@@ -117,7 +117,7 @@ test('名簿との紐づけ承認でも3チームを超えず、拒否時に選�
 
   store.selectTeam(null);
   await signOut(auth);
-  const candidate=await api.createEmailAccount(auth,joiningEmail,password,password);
+  const candidate=await api.createEmailAccount(auth,joiningEmail,password,password,'りん');
   await verify(candidate);
   store.selectTeam(target.id);
   await store.verifyJoinCode('link-limit-code');
@@ -129,7 +129,7 @@ test('名簿との紐づけ承認でも3チームを超えず、拒否時に選�
 
   store.selectTeam(null);
   await signOut(auth);
-  const eligible=await api.createEmailAccount(auth,address(),password,password);
+  const eligible=await api.createEmailAccount(auth,address(),password,password,'りん');
   await verify(eligible);
   store.selectTeam(target.id);
   await store.verifyJoinCode('link-limit-code');
