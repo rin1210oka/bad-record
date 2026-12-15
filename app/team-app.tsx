@@ -242,8 +242,37 @@ export default function TeamApp() {
   const [memberYearChoice, setMemberYearChoice] = useState('current');
   const requestSequence = useRef(0), timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notify = useCallback((message: string) => { setNotice(message); if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => setNotice(""), 5000); }, []);
-  const load = useCallback(async () => { const sequence = ++requestSequence.current; try { const data = await api<Team>("/api/team"); if (sequence === requestSequence.current) { setTeam(data); setError(""); } } catch (e) { if (sequence === requestSequence.current) setError((e as Error).message); } finally { if (sequence === requestSequence.current) setLoading(false); } }, []);
-  useEffect(() => { void load(); const interval = setInterval(() => { if (document.visibilityState === "visible") void load(); }, 30000); const refresh = () => { if (document.visibilityState === "visible") void load(); }; window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh); return () => { clearInterval(interval); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); if (timer.current) clearTimeout(timer.current); }; }, [load]);
+  const activeLoads = useRef(0), lastLoadStarted = useRef(-Infinity);
+  const load = useCallback(async () => {
+    const sequence = ++requestSequence.current;
+    activeLoads.current++;
+    lastLoadStarted.current = performance.now();
+    try {
+      const data = await api<Team>("/api/team");
+      if (sequence === requestSequence.current) { setTeam(data); setError(""); }
+    } catch (error) {
+      if (sequence === requestSequence.current) setError((error as Error).message);
+    } finally {
+      activeLoads.current--;
+      if (sequence === requestSequence.current) setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState !== "visible" || activeLoads.current || performance.now() - lastLoadStarted.current < 5000) return;
+      void load();
+    };
+    void load();
+    const interval = setInterval(refresh, 30000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, [load]);
   const allMembers = team?.members || [], matches = team?.matches || [];
   const members = sortMembers(allMembers.filter(member => !member.deletedAt));
   const deletedMembers = sortMembers(allMembers.filter(member => member.deletedAt));

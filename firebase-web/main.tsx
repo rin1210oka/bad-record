@@ -1,17 +1,19 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{lazy,Suspense,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {onAuthStateChanged,signOut,setPersistence,browserLocalPersistence,type User} from 'firebase/auth';
 import {auth,configured} from './firebase';
 import {firebaseRequest,setUnlocked,membership,viewer as loadViewer,joinTeam,createCommunity,findTeamByCode,verifyJoinCode,listTeams,selectTeam,TEAM_LIMIT,type TeamSummary} from './store';
 import {createEmailAccount,loginWithEmail,passwordSession,checkEmailVerification,resendVerification,saveNickname,sendRecoveryEmail,NICKNAME_LIMIT} from './email-auth';
 import {installClientBackend} from '../lib/client-backend';
-import TeamApp,{MemberForm} from '../app/team-app';
-import JoinChoice from '../app/join-choice';
 import {AccessContext,type AccessViewer} from '../app/access-context';
 import {accessErrorMessage as message} from './errors';
 import '../app/globals.css';
 import '../app/access.css';
 import './style.css';
+
+const TeamApp=lazy(()=>import('../app/team-app'));
+const MemberForm=lazy(()=>import('../app/team-app').then(({MemberForm})=>({default:MemberForm})));
+const JoinChoice=lazy(()=>import('../app/join-choice'));
 
 type Step='entry'|'create'|'founderProfile'|'teamCode'|'ready'|'loading'|'configuration'|'login'|'verify'|'join'|'error';
 const teamHistoryKey=(uid:string)=>'shuttle-note:recent-team:v3:'+auth.app.options.projectId+':'+uid;
@@ -271,4 +273,4 @@ function Gate(){
 }
 const root=import.meta.hot?.data.root??createRoot(document.getElementById('root')!);
 if(import.meta.hot)import.meta.hot.data.root=root;
-root.render(<Gate/>);
+root.render(<Suspense fallback={<div className="loading-panel" role="status">画面を読み込んでいます…</div>}><Gate/></Suspense>);

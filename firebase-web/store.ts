@@ -45,9 +45,9 @@ export async function membership(){
 }
 export async function viewer():Promise<AccessViewer>{
   const scope=captureSession(),id=scope.id,m=await membership();assertSession(scope);if(!m?.active)throw new TeamError('部への参加登録を確認してください。',403);
-  const p=await getDoc(memberRef(m.playerId));assertSession(scope);if(!p.exists())throw new TeamError('選手情報を確認してください。');
-  const team=await getTeam();
+  const [p,team]=await Promise.all([getDoc(memberRef(m.playerId)),getTeam()]);
   assertSession(scope);
+  if(!p.exists())throw new TeamError('選手情報を確認してください。');
   return {id,memberId:m.playerId,name:p.data().name,teamName:team?.name,teamHistoryId:team?.historyId};
 }
 export type TeamSummary={id:string;name:string;ownerUid?:string};
@@ -219,10 +219,12 @@ async function bootstrap(){
   const scope=captureSession();
   const actor=await viewer();
   // Include tombstones in incremental reads, so deleted matches disappear without a full reload.
-  const rows=await getDocs(since?query(teamCollection('matches'),where('updatedAt','>=',since)):teamCollection('matches'));
+  const [rows,members]=await Promise.all([
+    getDocs(since?query(teamCollection('matches'),where('updatedAt','>=',since)):teamCollection('matches')),
+    allMembers(),
+  ]);
   assertSession(scope);
   for(const d of rows.docs){const row=decodeMatch(d.data());matchesCache.set(d.id,row);if(row.updatedAt instanceof Timestamp&&(!since||row.updatedAt.toMillis()>since.toMillis()))since=row.updatedAt;}
-  const members=await allMembers();
   return {members,matches:[...matchesCache.values()].filter(m=>!m.deletedAt).sort((a,b)=>b.date.localeCompare(a.date)||b.id.localeCompare(a.id)),viewer:actor,today:japanDate(),currentSchoolYear:schoolYear(),updatedAt:new Date().toISOString()};
 }
 async function writeMember(body:Row,id?:string,operation='write'){
