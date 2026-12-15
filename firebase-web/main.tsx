@@ -7,6 +7,7 @@ import {createEmailAccount,loginWithEmail,passwordSession,checkEmailVerification
 import {installClientBackend} from '../lib/client-backend';
 import {AccessContext,type AccessViewer} from '../app/access-context';
 import {accessErrorMessage as message} from './errors';
+import {withAdmissionDeadline} from './admission-deadline';
 import '../app/globals.css';
 import '../app/access.css';
 import './style.css';
@@ -37,37 +38,52 @@ function Gate(){
   const [joiningTeam,setJoiningTeam]=useState<TeamSummary|null>(null);
   const currentTeamId=useRef<string|null>(null);
   const submittingCredentials=useRef(false);
+  const authRestored=useRef(false);
+  const retryTeam=useRef<TeamSummary|null>(null);
   phase.current=step;
   function clearPasswords(){setPassword('');setConfirmation('');}
+  function admissionFailed(token:number,error:unknown){
+    if(token!==sequence.current)return;
+    sequence.current++;
+    selectTeam(null);
+    setError(message(error,'membership'));
+    setStep('error');
+  }
+  function isCurrent(token:number,uid:string){return token===sequence.current&&uid===auth.currentUser?.uid;}
   async function openTeam(team:TeamSummary){
     const current=auth.currentUser;
     if(!current)return;
     const token=++sequence.current;
+    retryTeam.current=team;
     selectTeam(team.id);
     currentTeamId.current=team.id;
     setViewer(null);setError('');setJoiningTeam(null);setProfileOpen(false);
     setStep('loading');
     try{
-      const m=await membership();
-      if(token!==sequence.current||current.uid!==auth.currentUser?.uid)return;
-      if(!m&&team.ownerUid===current.uid){
+      const result=await withAdmissionDeadline((async()=>{
+        const m=await membership();
+        if(!isCurrent(token,current.uid))return;
+        if(!m&&team.ownerUid===current.uid)return {kind:'founder'} as const;
+        if(!m?.active)throw new Error('このチームの参加登録を確認してください。');
+        return {kind:'member',viewer:await loadViewer()} as const;
+      })());
+      if(!result||!isCurrent(token,current.uid))return;
+      if(result.kind==='founder'){
         setTeamName(team.name);setStep('founderProfile');
         return;
       }
-      if(!m?.active)throw new Error('このチームの参加登録を確認してください。');
-      const v=await loadViewer();
-      if(token!==sequence.current||current.uid!==auth.currentUser?.uid)return;
       rememberTeam(current.uid,team.id);
       setRecentTeamId(team.id);
-      setViewer(v);
+      setViewer(result.viewer);
       setUnlocked(true);
       setPhrase('');
       setStep('ready');
-    }catch(e){if(token===sequence.current){setError(message(e,'membership'));setStep('error');}}
+    }catch(e){admissionFailed(token,e);}
   }
   async function route(current:User|null){
     if((current?.uid??null)!==(auth.currentUser?.uid??null))return;
     const token=++sequence.current;
+    retryTeam.current=null;
     selectTeam(null);
     setUser(current);setViewer(null);setError('');clearPasswords();
     setTeams([]);setRecentTeamId(null);setJoiningTeam(null);
@@ -75,18 +91,34 @@ function Gate(){
     if(!current){setAuthMode('login');setStep('login');return;}
     setEmail(current.email||'');setStep('loading');
     try{
-      const isPassword=await passwordSession(current);
-      if(token!==sequence.current||current.uid!==auth.currentUser?.uid)return;
-      if(!isPassword){await signOut(auth);return;}
-      if(!current.emailVerified){setStep('verify');return;}
-      const currentTeams=await listTeams();
-      if(token!==sequence.current||current.uid!==auth.currentUser?.uid)return;
-      setTeams(currentTeams);
+      const result=await withAdmissionDeadline((async()=>{
+        const isPassword=await passwordSession(current);
+        if(!isCurrent(token,current.uid))return;
+        if(!isPassword)return {kind:'signOut'} as const;
+        if(!current.emailVerified)return {kind:'verify'} as const;
+        return {kind:'entry',teams:await listTeams()} as const;
+      })());
+      if(!result||!isCurrent(token,current.uid))return;
+      if(result.kind==='signOut'){await signOut(auth);return;}
+      if(result.kind==='verify'){setStep('verify');return;}
+      setTeams(result.teams);
       setRecentTeamId(readRecentTeam(current.uid));
       setStep('entry');
-    }catch(e){if(token===sequence.current){setError(message(e,'membership'));setStep('error');}}
+    }catch(e){admissionFailed(token,e);}
+  }
+  async function waitForAuth(){
+    const token=++sequence.current;
+    setError('');setStep('loading');
+    try{await withAdmissionDeadline(auth.authStateReady());}
+    catch(e){if(!authRestored.current)admissionFailed(token,e);}
+  }
+  function retryAdmission(){
+    if(!authRestored.current){void waitForAuth();return;}
+    if(retryTeam.current&&auth.currentUser){void openTeam(retryTeam.current);return;}
+    void route(auth.currentUser);
   }
   async function logout(){
+    retryTeam.current=null;
     sequence.current++;selectTeam(null);setViewer(null);clearPasswords();
     setEmail('');setNickname('');setNotice('');setStep('loading');
     try{await signOut(auth);}
@@ -94,7 +126,9 @@ function Gate(){
   }
   useEffect(()=>{
     if(!configured){setStep('configuration');return;}
+    void waitForAuth();
     const unsubscribe=onAuthStateChanged(auth,current=>{
+      authRestored.current=true;
       if(!submittingCredentials.current)void route(current);
     });
     return()=>{sequence.current++;unsubscribe();selectTeam(null);};
@@ -267,7 +301,7 @@ function Gate(){
         </>}
       </div>
     </>:step==='verify'?<><h2>メールアドレスを確認</h2><p className="access-description"><strong className="access-email">{user?.email}</strong>へ届いた確認メールのリンクを開いてください。確認が完了するまで記録は閲覧できません。</p><button className="primary access-submit" disabled={busy} onClick={()=>void verifyEmail()}>メールを確認したので次へ</button><button className="text-button firebase-reset" disabled={busy} onClick={()=>void verifyEmail(true)}>確認メールを再送</button><p className="access-help">初回の確認後、通常のログインではメール受信は不要です。</p></>:step==='join'&&joiningTeam?<JoinChoice key={joiningTeam.id+user?.uid} userUid={user?.uid||''} teamName={joiningTeam.name} onBackToLookup={()=>{setJoiningTeam(null);setPhrase('');setStep('teamCode');}}
-      onJoined={()=>finishOnboarding(joiningTeam)}/>:<><h2>入場を確認してください</h2><button className="primary access-submit" onClick={()=>void route(auth.currentUser)}>入場情報を再確認</button></>}
+      onJoined={()=>finishOnboarding(joiningTeam)}/>:<><h2>入場を確認してください</h2><button className="primary access-submit" onClick={retryAdmission}>入場情報を再確認</button>{retryTeam.current&&<button className="text-button firebase-reset" onClick={()=>void route(auth.currentUser)}>チーム選択に戻る</button>}</>}
     {notice&&<p className="access-notice" role="status">{notice}</p>}{error&&<p className="access-error" role="alert">{error}</p>}{user&&step!=='loading'&&<button className="text-button firebase-reset" disabled={busy} onClick={()=>void logout()}>別のアカウントを使う・ログアウト</button>}
   </section></div><footer className="access-footer">SHUTTLE NOTE <span>記録が、次の一歩になる。</span></footer></div>;
 }
