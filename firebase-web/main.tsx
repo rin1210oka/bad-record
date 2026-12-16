@@ -29,6 +29,7 @@ function readRecentTeam(uid:string):string|null{
 function Gate(){
   const [user,setUser]=useState<User|null>(null),[viewer,setViewer]=useState<AccessViewer|null>(null);
   const [step,setStep]=useState<Step>('loading'),[phrase,setPhrase]=useState('');
+  const [admissionStatus,setAdmissionStatus]=useState('ログイン状態を確認しています…');
   const [email,setEmail]=useState(''),[password,setPassword]=useState(''),[confirmation,setConfirmation]=useState('');
   const [nickname,setNickname]=useState('');
   const [authMode,setAuthMode]=useState<'login'|'register'|'reset'>('login'),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
@@ -58,7 +59,7 @@ function Gate(){
     selectTeam(team.id);
     currentTeamId.current=team.id;
     setViewer(null);setError('');setJoiningTeam(null);setProfileOpen(false);
-    setStep('loading');
+    setAdmissionStatus('チームへの参加を確認しています…');setStep('loading');
     try{
       const result=await withAdmissionDeadline((async()=>{
         const m=await membership();
@@ -89,13 +90,14 @@ function Gate(){
     setTeams([]);setRecentTeamId(null);setJoiningTeam(null);
     setPhrase('');setTeamName('');setProfileOpen(false);currentTeamId.current=null;
     if(!current){setAuthMode('login');setStep('login');return;}
-    setEmail(current.email||'');setStep('loading');
+    setEmail(current.email||'');setAdmissionStatus('ログイン状態を確認しています…');setStep('loading');
     try{
       const result=await withAdmissionDeadline((async()=>{
         const isPassword=await passwordSession(current);
         if(!isCurrent(token,current.uid))return;
         if(!isPassword)return {kind:'signOut'} as const;
         if(!current.emailVerified)return {kind:'verify'} as const;
+        setAdmissionStatus('所属チームを取得しています…');
         return {kind:'entry',teams:await listTeams()} as const;
       })());
       if(!result||!isCurrent(token,current.uid))return;
@@ -108,7 +110,7 @@ function Gate(){
   }
   async function waitForAuth(){
     const token=++sequence.current;
-    setError('');setStep('loading');
+    setError('');setAdmissionStatus('ログイン状態を確認しています…');setStep('loading');
     try{await withAdmissionDeadline(auth.authStateReady());}
     catch(e){if(!authRestored.current)admissionFailed(token,e);}
   }
@@ -120,7 +122,7 @@ function Gate(){
   async function logout(){
     retryTeam.current=null;
     sequence.current++;selectTeam(null);setViewer(null);clearPasswords();
-    setEmail('');setNickname('');setNotice('');setStep('loading');
+    setEmail('');setNickname('');setNotice('');setAdmissionStatus('ログアウトしています…');setStep('loading');
     try{await signOut(auth);}
     catch(e){setError(message(e));setStep('error');}
   }
@@ -243,7 +245,7 @@ function Gate(){
   const passwordField=(label:string,value:string,change:(value:string)=>void,newPassword=false)=><label>{label}<input type="password" required minLength={newPassword?8:undefined} autoComplete={newPassword?'new-password':'current-password'} value={value} onChange={e=>change(e.target.value)}/></label>;
   return <div className="access-shell"><div className="access-brand"><span className="access-brand-symbol" aria-hidden="true">↗</span><span>Shuttle Note<small>TEAM MATCH JOURNAL</small></span></div><div className="access-layout"><div className="access-court" aria-hidden="true"><span/><i/></div><section className="access-card" aria-label="チームへの入場">
     <span className="access-step">YOUR TEAM, YOUR JOURNAL</span>
-    {step==='loading'?<p role="status">入場情報を確認しています…</p>:step==='configuration'?<><h2>公開の準備中です</h2><p>チームの接続設定が済むと利用できます。記録はまだ送信されません。</p></>:step==='entry'?<>
+    {step==='loading'?<p role="status">{admissionStatus}</p>:step==='configuration'?<><h2>公開の準備中です</h2><p>チームの接続設定が済むと利用できます。記録はまだ送信されません。</p></>:step==='entry'?<>
       <p className="access-account"><strong>{user?.displayName||user?.email}</strong>{user?.displayName&&<span> さん</span>}</p>
       <h2>チーム一覧</h2>
       {orderedTeams.map(team=>

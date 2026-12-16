@@ -53,14 +53,19 @@ export async function viewer():Promise<AccessViewer>{
 export type TeamSummary={id:string;name:string;ownerUid?:string};
 export async function listTeams():Promise<TeamSummary[]>{
   const scope=captureSession();
-  const account=await getDoc(accountRef(scope.id)).catch(error=>{
+  // The directory only needs one-time reads, so it can use the REST-only client.
+  const {doc:directoryDoc,getDoc:readDirectory,getFirestore}=await import('firebase/firestore/lite');
+  assertSession(scope);
+  const directory=getFirestore(auth.app);
+  const account=await readDirectory(directoryDoc(directory,'accountTeams',scope.id)).catch(error=>{
     if((error as {code?:string}).code==='permission-denied'){
       throw new TeamError('メール認証済みですが、所属チームを読み込めません。接続先のFirestoreに複数チーム版の保存ルールが反映されているか確認してください。',403,'team_directory_denied');
     }
     throw error;
   });
+  assertSession(scope);
   const ids:string[]=account.data()?.teamIds??[];
-  const snapshots=await Promise.all(ids.map(id=>getDoc(doc(db,'teams',id))));
+  const snapshots=await Promise.all(ids.map(id=>readDirectory(directoryDoc(directory,'teams',id))));
   assertSession(scope);
   return snapshots.flatMap(snapshot=>snapshot.exists()?[{
     id:snapshot.id,name:snapshot.data().name,ownerUid:snapshot.data().ownerUid,
