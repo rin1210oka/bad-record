@@ -1,8 +1,9 @@
+import {usePage} from './use-page';
 import FeedbackCalendar from './feedback-calendar';
 import {feedbackPeriod,calendarMarkers} from '../lib/feedback-browse';
 import {japanDate} from '../lib/member-cohort';
 import MatchPeopleFilters,{type SearchPlayer} from './match-people-filters';
-import {inDateRange,matchesPeople,type MatchPeople} from '../lib/match-search';
+import {inDateRange,matchesPeople,opponentNameKey,type MatchPeople} from '../lib/match-search';
 import {useCallback,useEffect,useId,useRef,useState} from 'react';
 import type {FeedbackContext,MatchFeedback} from '../lib/feedback-types';
 import {clientRequest} from '../lib/client-backend';
@@ -65,54 +66,60 @@ export function MatchFeedbackModal({matchId,onClose,onSaved}:{matchId:string;onC
     </>:<>{error&&<p className="form-error" role="alert">{error}</p>}<div className="form-actions"><button className="secondary" type="button" onClick={()=>void load()}>再読み込み</button><button className="primary" type="button" onClick={onClose}>閉じる</button></div></>}
   </FeedbackDialog>;
 }
-export function FeedbackJournal({onSelect,availableMatches,viewerName,members,memberId,revision=0}:{onSelect:(matchId:string)=>void;availableMatches:{matchId:string;context:FeedbackContext;people:MatchPeople}[];viewerName:string;members:SearchPlayer[];memberId:string;revision?:number}){
+export function FeedbackJournal({onSelect,viewerName,members,memberId,revision=0}:{onSelect:(matchId:string)=>void;viewerName:string;members:SearchPlayer[];memberId:string;revision?:number}){
   const today=japanDate();
-  const [calendarOpen,setCalendarOpen]=useState(false),[reading,setReading]=useState(false);
-  const [from,setFrom]=useState(''),[to,setTo]=useState(''),[partnerId,setPartnerId]=useState(''),[opponent,setOpponent]=useState('');
-  const [entries,setEntries]=useState<JournalEntry[]|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
-  useEffect(()=>{
-    const controller=new AbortController();setError('');setEntries(null);
-    async function load(){
-      try{
-        const saved=new Map<string,JournalEntry>();let more=false;
-        do{
-          const data:{feedback:JournalEntry[];hasMore?:boolean}=await request<{feedback:JournalEntry[];hasMore?:boolean}>(more?'/api/feedback?more=1':'/api/feedback','GET',undefined,controller.signal);
-          for(const entry of data.feedback)saved.set(entry.matchId,entry);
-          more=Boolean(data.hasMore);
-        }while(more);
-        if(!controller.signal.aborted)setEntries([...saved.values()]);
-      }catch(failure){if(!controller.signal.aborted)setError((failure as Error).message);}
-    }
-    void load();return()=>controller.abort();
-  },[retry,revision]);
-  const savedIds=new Set((entries||[]).map(entry=>entry.matchId));
-  const allPending=[...new Map(availableMatches.map(entry=>[entry.matchId,entry])).values()].filter(entry=>!savedIds.has(entry.matchId)).sort((a,b)=>b.context.date.localeCompare(a.context.date)||a.matchId.localeCompare(b.matchId));
-  const allSaved=[...(entries||[])].sort((a,b)=>b.context.date.localeCompare(a.context.date)||a.matchId.localeCompare(b.matchId));
+  const [calendarOpen,setCalendarOpen]=useState(false),[reading,setReading]=useState(false),[calendarMonth,setCalendarMonth]=useState(today.slice(0,7));
+  const [from,setFrom]=useState(''),[to,setTo]=useState(''),[partnerId,setPartnerId]=useState(''),[opponent,setOpponent]=useState(''),[namedOpponent,setNamedOpponent]=useState('');
+  const [retry,setRetry]=useState(0);
   const invalidDates=Boolean(from&&to&&from>to);
   const filtered=Boolean(from||to||partnerId||opponent);
-  const accepts=(entry:{context:FeedbackContext;people?:MatchPeople|null})=>!invalidDates&&inDateRange(entry.context.date,from,to)&&matchesPeople(entry.people,partnerId,opponent);
-  const pending=allPending.filter(accepts),saved=allSaved.filter(accepts);
-  const markers=calendarMarkers(allPending.filter(entry=>matchesPeople(entry.people,partnerId,opponent)).map(entry=>entry.context.date),allSaved.filter(entry=>matchesPeople(entry.people,partnerId,opponent)).map(entry=>entry.context.date));
+  const filters={from,to,partnerId,opponent};
+  const pendingPage=usePage<JournalEntry>('/api/feedback-page',{...filters,pending:true},!reading&&!invalidDates,revision+retry);
+  const savedPage=usePage<JournalEntry>('/api/feedback-page',{...filters,reading},!invalidDates,revision+retry);
+  const pending=pendingPage.items,saved=savedPage.items;
+  const allPending=pending,allSaved=saved,availableMatches=pending,entries=saved;
+  const error=pendingPage.error||savedPage.error;
+  const [calendarData,setCalendarData]=useState<{marks:ReturnType<typeof calendarMarkers>;ready:boolean}>({marks:{},ready:false});
+  useEffect(()=>{
+    if(!calendarOpen)return;
+    const controller=new AbortController();
+    setCalendarData({marks:{},ready:false});
+    const start=calendarMonth+'-01',last=new Date(Number(calendarMonth.slice(0,4)),Number(calendarMonth.slice(5)),0).getDate();
+    async function dates(pending:boolean){
+      const result:string[]=[];let cursor:string|null=null;
+      do{
+        const page:{items:JournalEntry[];cursor:string|null}=await request('/api/feedback-page','GET',{from:start,to:calendarMonth+'-'+last,partnerId,opponent,pending,cursor},controller.signal);
+        result.push(...page.items.map(entry=>entry.context.date));cursor=page.cursor;
+      }while(cursor);
+      return result;
+    }
+    Promise.all([dates(true),dates(false)]).then(([p,s])=>{if(!controller.signal.aborted)setCalendarData({marks:calendarMarkers(p,s),ready:true});}).catch(()=>{});
+    return()=>controller.abort();
+  },[calendarOpen,calendarMonth,partnerId,opponent,revision,retry]);
+  const markers=calendarData.marks;
+  const pageFooter=(page:typeof savedPage)=><><div ref={page.sentinel}/>{page.cursor&&<button className="secondary" disabled={page.loading} onClick={page.more}>{page.loading?'読み込み中…':'さらに15件表示'}</button>}</>;
   const selectPeriod=(period:'month'|'year'|'all')=>{const range=feedbackPeriod(period,today);setFrom(range.from);setTo(range.to);setCalendarOpen(false);};
   return <section className="feedback-workspace" aria-label="自分のフィードバック">
-    <div className="feedback-workspace-toolbar"><p className="feedback-private">本人だけに表示・チームの共有メモには入りません</p><button type="button" className="secondary" disabled={entries===null&&!error} onClick={()=>setRetry(value=>value+1)}>最新の状態に更新</button></div>
+    <div className="feedback-workspace-toolbar"><p className="feedback-private">本人だけに表示・チームの共有メモには入りません</p><button type="button" className="secondary" disabled={pendingPage.loading||savedPage.loading} onClick={()=>setRetry(value=>value+1)}>最新の状態に更新</button></div>
     <section className="panel feedback-search-panel" aria-label="フィードバックを絞り込み">
       <div className="feedback-period-buttons" aria-label="振り返りの表示期間">{([['month','直近1か月'],['year','今年度'],['all','すべての期間']] as const).map(([period,label])=>{const range=feedbackPeriod(period,today);return <button className="secondary" type="button" key={period} aria-pressed={range.from===from&&range.to===to} onClick={()=>selectPeriod(period)}>{label}</button>;})}<button className="secondary" type="button" aria-expanded={calendarOpen} onClick={()=>setCalendarOpen(value=>!value)}>日付から探す</button></div>
-      {calendarOpen&&<FeedbackCalendar today={today} selectedDate={from===to?from:''} marks={markers} ready={entries!==null} onDate={date=>{setFrom(date);setTo(date);}}/>}
+      {calendarOpen&&<FeedbackCalendar today={today} selectedDate={from===to?from:''} marks={markers} ready={calendarData.ready} onMonthChange={setCalendarMonth} onDate={date=>{setFrom(date);setTo(date);}}/>}
       {from&&from===to&&<p className="feedback-selected-date">選択した日付：{from.replaceAll('-','.')} <button className="text-button" type="button" onClick={()=>{setFrom('');setTo('');}}>日付指定を解除</button></p>}
       <div className="feedback-date-filters"><label>開始日<input type="date" aria-label="フィードバックの開始日" value={from} onChange={event=>setFrom(event.target.value)}/></label><label>終了日<input type="date" aria-label="フィードバックの終了日" value={to} onChange={event=>setTo(event.target.value)}/></label></div>
-      <MatchPeopleFilters people={[...availableMatches,...(entries||[])].map(entry=>entry.people)} members={members} memberId={memberId} partnerId={partnerId} opponent={opponent} onPartner={setPartnerId} onOpponent={setOpponent}/>
+      <MatchPeopleFilters allCandidates people={[...availableMatches,...(entries||[])].map(entry=>entry.people)} members={members} memberId={memberId} partnerId={partnerId} opponent={opponent} onPartner={setPartnerId} onOpponent={value=>{setOpponent(value);setNamedOpponent('');}}/>
+      <form className="feedback-date-filters" onSubmit={e=>{e.preventDefault();setOpponent(namedOpponent.trim()?'name:'+opponentNameKey(namedOpponent):'');}}><label>名前だけで記録された対戦相手<input value={namedOpponent} onChange={e=>setNamedOpponent(e.target.value)} placeholder="対戦相手の名前"/></label><button className="secondary" type="submit">検索</button></form>
       {invalidDates&&<p className="form-error" role="alert">終了日は開始日以降を指定してください。</p>}
-      {filtered&&<button type="button" className="text-button" onClick={()=>{setFrom('');setTo('');setPartnerId('');setOpponent('');}}>絞り込みを解除</button>}
+      {filtered&&<button type="button" className="text-button" onClick={()=>{setFrom('');setTo('');setPartnerId('');setOpponent('');setNamedOpponent('');}}>絞り込みを解除</button>}
       <p className="form-hint">同じ条件で未記入・記入済みの両方を絞り込みます。</p>
     </section>
     <div className="feedback-view-buttons" aria-label="振り返りの表示方法"><button type="button" className="secondary" aria-pressed={!reading} onClick={()=>setReading(false)}>試合から選ぶ</button><button type="button" className="secondary" aria-pressed={reading} onClick={()=>setReading(true)}>まとめて読む</button></div>
-    {error?<div className="error-banner" role="alert"><span>{error}</span><button type="button" onClick={()=>setRetry(value=>value+1)}>再読み込み</button></div>:entries===null?<p className="feedback-loading" role="status">振り返りの記入状況を確認しています…</p>:reading?<section className="panel feedback-reading-panel" aria-label="自分の振り返りをまとめて読む"><div className="section-heading"><div><h2>振り返りをまとめて読む <span className="count-pill">{saved.length}</span></h2><p>選択した条件の記入済みの振り返りを、新しい試合から表示します。</p></div></div>{saved.length?<div className="feedback-reading-list">{saved.map(entry=><article className="feedback-reading-entry" key={entry.matchId}><MatchContext context={entry.context} archived={entry.archived}/><dl>{([['goodPoints','よかったこと'],['improvements','改善したいこと'],['nextAction','次に取り組むこと']] as const).map(([field,label])=>entry[field]?.trim()?<div key={field}><dt>{label}</dt><dd>{entry[field]}</dd></div>:null)}</dl><button type="button" className="text-button" onClick={()=>onSelect(entry.matchId)}>この振り返りを編集する ↗</button></article>)}</div>:<div className="feedback-empty"><h3>{filtered?'条件に合う振り返りはありません':'保存した振り返りはまだありません'}</h3><p>記入済みの振り返りを、この画面でまとめて読み返せます。</p></div>}</section>:<div className="feedback-workspace-grid">
+    {error&&<div className="error-banner" role="alert"><span>{error}</span><button type="button" onClick={()=>{for(const page of [pendingPage,savedPage])if(page.error)void (page.cursor?page.more():page.reload());}}>再読み込み</button></div>}{(pendingPage.loading||savedPage.loading)&&!pending.length&&!saved.length?<p className="feedback-loading" role="status">振り返りの記入状況を確認しています…</p>:reading?<section className="panel feedback-reading-panel" aria-label="自分の振り返りをまとめて読む"><div className="section-heading"><div><h2>振り返りをまとめて読む <span className="count-pill">{saved.length}</span></h2><p>選択した条件の記入済みの振り返りを、新しい試合から表示します。</p></div></div>{saved.length?<div className="feedback-reading-list">{saved.map(entry=><article className="feedback-reading-entry" key={entry.matchId}><MatchContext context={entry.context} archived={entry.archived}/><dl>{([['goodPoints','よかったこと'],['improvements','改善したいこと'],['nextAction','次に取り組むこと']] as const).map(([field,label])=>entry[field]?.trim()?<div key={field}><dt>{label}</dt><dd>{entry[field]}</dd></div>:null)}</dl><button type="button" className="text-button" onClick={()=>onSelect(entry.matchId)}>この振り返りを編集する ↗</button></article>)}</div>:<div className="feedback-empty"><h3>{filtered?'条件に合う振り返りはありません':'保存した振り返りはまだありません'}</h3><p>記入済みの振り返りを、この画面でまとめて読み返せます。</p></div>}{pageFooter(savedPage)}</section>:<div className="feedback-workspace-grid">
       <section className="panel feedback-workspace-section" aria-labelledby="feedback-pending-heading"><div className="section-heading"><div><h2 id="feedback-pending-heading">未記入 <span className="count-pill">{pending.length}{filtered&&' / '+allPending.length}</span></h2><p>自分が出場した、これから振り返りを書ける試合。</p></div></div>
-        {pending.length?<ul className="feedback-journal-list">{pending.map(entry=><li key={entry.matchId}><button type="button" className="feedback-journal-entry" onClick={()=>onSelect(entry.matchId)}><MatchContext context={entry.context}/><span className="feedback-journal-open">振り返りを書く ↗</span></button></li>)}</ul>:<div className="feedback-empty"><h3>{filtered?'条件に合う未記入の試合はありません':availableMatches.length?'未記入の試合はありません':'出場した試合がまだありません'}</h3><p>{filtered?'日付・ペア相手・対戦相手の条件を変えてください。':availableMatches.length?'出場した試合の振り返りはすべて記入済みです。':'試合の出場選手に「'+viewerName+'」を選ぶと、ここに表示されます。'}</p></div>}
+        {pending.length?<ul className="feedback-journal-list">{pending.map(entry=><li key={entry.matchId}><button type="button" className="feedback-journal-entry" onClick={()=>onSelect(entry.matchId)}><MatchContext context={entry.context}/><span className="feedback-journal-open">振り返りを書く ↗</span></button></li>)}</ul>:<div className="feedback-empty"><h3>{filtered?'条件に合う未記入の試合はありません':'未記入の試合はありません'}</h3><p>{filtered?'日付・ペア相手・対戦相手の条件を変えてください。':'自分が出場した未記入の試合がここに表示されます。'}</p></div>}{pageFooter(pendingPage)}
       </section>
       <section className="panel feedback-workspace-section" aria-labelledby="feedback-written-heading"><div className="section-heading"><div><h2 id="feedback-written-heading">記入済み <span className="count-pill">{saved.length}{filtered&&' / '+allSaved.length}</span></h2><p>保存した振り返りを読み返す・編集する。</p></div></div>
         {saved.length?<ul className="feedback-journal-list">{saved.map(entry=><li key={entry.matchId}><button type="button" className="feedback-journal-entry" onClick={()=>onSelect(entry.matchId)}><MatchContext context={entry.context} archived={entry.archived}/><span className="feedback-journal-open">読み返す・編集する ↗</span></button></li>)}</ul>:<div className="feedback-empty"><h3>{filtered?'条件に合う振り返りはありません':'保存した振り返りはまだありません'}</h3><p>{filtered?'日付・ペア相手・対戦相手の条件を変えてください。':'未記入の試合から振り返りを保存すると、ここに移動します。'}</p></div>}
+        {pageFooter(savedPage)}
       </section>
     </div>}
   </section>;

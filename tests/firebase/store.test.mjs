@@ -112,3 +112,25 @@ test('索引不足を通信断と区別し、保存先の検索設定を案内�
  await fixture();globalThis.__failStoreRead=Object.assign(new Error('The query requires an index.'),{code:'failed-precondition'});
  await assert.rejects(call('/api/feedback-goal'),error=>error.code==='query_index_missing'&&error.message.includes('日付検索')&&!error.message.includes('接続できません'));
 });
+
+test('新しい取得方式は日付と選手でページを分け、戦績の差分で削除も反映する',async()=>{
+  const {member,input}=await fixture();
+  const batch=Array.from({length:17},(_,i)=>({...input,id:crypto.randomUUID(),event:'大会',date:'2026-11-04',scores:[[21,i]],version:1,createdAt:Timestamp.fromMillis(1000+i),updatedAt:Timestamp.fromMillis(1000+i),deletedAt:null}));
+  await env.withSecurityRulesDisabled(async c=>{
+    await Promise.all(batch.map(row=>setDoc(doc(c.firestore(),'matches',row.id),{...row,scores:row.scores.map(score=>score.join(':'))})));
+    await setDoc(doc(c.firestore(),'matches','older'),{...batch[0],id:'older',event:'別大会',date:'2026-10-01',scores:['21:10']});
+  });
+  const roster=await call('/api/roster');assert.equal(roster.members.length,2);assert.equal(roster.matches,undefined);
+  const filters={event:'大会',memberId:member.id,category:'ゲーム練'};
+  const first=await call('/api/match-page','GET',filters);assert.equal(first.items.length,15);assert.equal(first.items[0].id,batch[16].id);
+  const second=await call('/api/match-page','GET',{...filters,cursor:first.cursor});assert.equal(second.items.length,2);assert.equal(second.cursor,null);
+  const today=await call('/api/match-page','GET',{from:'2026-11-04',to:'2026-11-04'});
+  assert.equal(today.items.length,15);assert.ok(today.items.every(row=>row.date==='2026-11-04'));
+  const detail=await call('/api/player-history','GET',{id:member.id});assert.equal(detail.matches.length,18);
+  await env.withSecurityRulesDisabled(async c=>updateDoc(doc(c.firestore(),'matches',batch[0].id),{deletedAt:serverTimestamp(),updatedAt:serverTimestamp()}));
+  const cached=await call('/api/player-history','GET',{id:member.id,cached:true});assert.equal(cached.matches.length,18);
+  const updated=await call('/api/player-history','GET',{id:member.id});assert.equal(updated.matches.length,17);
+  const pending=await call('/api/feedback-page','GET',{pending:true,from:'2026-11-04',to:'2026-11-04'});
+  assert.equal(pending.items.length,15);
+  assert.ok(pending.items.every(row=>row.goodPoints===undefined));
+});

@@ -9,7 +9,7 @@
   .brand-symbol svg{width:21px;height:21px}
   .brand>span:last-child{display:block}
   .brand small{display:none}
-  .sidebar nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:0}
+  .sidebar nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin:0}
   .sidebar .nav-item{flex-direction:column;gap:4px;min-width:0;min-height:52px;margin:0;padding:6px 2px;font-size:10px;text-align:center;line-height:1.4}
   .sidebar .nav-item span{display:block;max-width:100%;overflow-wrap:anywhere}
   .sidebar .nav-item svg{width:19px;height:19px;flex-shrink:0}

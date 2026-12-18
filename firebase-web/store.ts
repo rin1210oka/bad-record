@@ -1,5 +1,5 @@
-import {matchPeople} from '../lib/match-search';
-import {collection,doc,getDoc,getDocs,setDoc,writeBatch,arrayUnion,query,where,orderBy,limit,startAfter,runTransaction,serverTimestamp,Timestamp,type DocumentData,type QueryDocumentSnapshot,type QuerySnapshot} from 'firebase/firestore';
+import {matchPeople,matchesPeople,inDateRange,opponentNameKey} from '../lib/match-search';
+import {collection,doc,getDoc,getDocs,getDocsFromServer,getCountFromServer,setDoc,writeBatch,arrayUnion,query,where,or,and,orderBy,limit,startAfter,runTransaction,serverTimestamp,Timestamp,type DocumentData,type QueryDocumentSnapshot,type QuerySnapshot} from 'firebase/firestore';
 import {auth,db} from './firebase';
 import {TeamError,memberInput,matchInput,fingerprint,normal,version,type Member,type MatchInput} from '../lib/team-domain';
 import {memberSnapshot,japanDate,schoolYear} from '../lib/member-cohort';
@@ -9,7 +9,7 @@ import {encodeMatch,decodeMatch} from './codec';
 type Row=DocumentData;
 export let unlocked=false;
 let sessionEpoch=0;
-export function setUnlocked(value:boolean){sessionEpoch++;unlocked=value;if(!value){membersCache=[];memberRows.clear();matchesCache.clear();since=null;memberSince=null;journalCursor=null;}}
+export function setUnlocked(value:boolean){sessionEpoch++;unlocked=value;if(!value){membersCache=[];memberRows.clear();matchesCache.clear();since=null;memberSince=null;journalCursor=null;pageCursors.clear();feedbackCursors.clear();playerCache.clear();}}
 let membersCache:Member[]=[],memberRows=new Map<string,Member>(),matchesCache=new Map<string,Row>(),since:Timestamp|null=null,memberSince:Timestamp|null=null;
 let selectedTeam:string|null=null;
 export const TEAM_LIMIT=3;
@@ -213,12 +213,211 @@ async function decideLink(requestUid:string,approve:boolean){
     tx.update(ref,{status:approve?'approved':'rejected',decidedAt:serverTimestamp()});
   });assertSession(scope);return {ok:true};
 }
+const rosterFields=['id','name','group','status','version','deletedAt','affiliation','stageMode','cohortYear','internalHistory','generation','gradeOverrides','updatedAt'];
+function restValue(value:any):any{
+  if('nullValue' in value)return null;
+  if('timestampValue' in value){
+    const stamp=value.timestampValue as string;
+    const fraction=stamp.match(/\.(\d+)Z$/)?.[1]||'';
+    return new Timestamp(Math.floor(Date.parse(stamp)/1000),Number(fraction.padEnd(9,'0')));
+  }
+  if('integerValue' in value)return Number(value.integerValue);
+  if('arrayValue' in value)return (value.arrayValue.values||[]).map(restValue);
+  if('mapValue' in value)return Object.fromEntries(Object.entries(value.mapValue.fields||{}).map(([key,field])=>[key,restValue(field)]));
+  return value.stringValue??value.booleanValue??value.doubleValue;
+}
+async function rosterRows(){
+  const project=db.app?.options.projectId;
+  const user=auth.currentUser;
+  if(!project||project.startsWith('demo-')||!user?.getIdToken){
+    const rows=await getDocs(memberSince?query(teamCollection('players'),where('updatedAt','>=',memberSince)):teamCollection('players'));
+    return rows.docs.map(row=>({id:row.id,value:row.data()}));
+  }
+  const parent=selectedTeam?'/teams/'+encodeURIComponent(selectedTeam):'';
+  const token=await user.getIdToken();
+  const structuredQuery:Row={from:[{collectionId:'players'}],select:{fields:rosterFields.map(fieldPath=>({fieldPath}))}};
+  if(memberSince)structuredQuery.where={fieldFilter:{field:{fieldPath:'updatedAt'},op:'GREATER_THAN_OR_EQUAL',value:{timestampValue:new Date(memberSince.toMillis()).toISOString()}}};
+  const response=await fetch('https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(project)+'/databases/(default)/documents'+parent+':runQuery',{
+    method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({structuredQuery})
+  });
+  if(!response.ok){const error=new Error('名簿を取得できませんでした。') as Error&{code:string};error.code=response.status===403?'permission-denied':'unavailable';throw error;}
+  const rows=await response.json();
+  return rows.filter((row:any)=>row.document).map((row:any)=>({id:row.document.name.split('/').at(-1),value:Object.fromEntries(Object.entries(row.document.fields||{}).map(([key,field])=>[key,restValue(field)]))}));
+}
 async function allMembers(){
   const scope=captureSession();
-  const rows=await getDocs(memberSince?query(teamCollection('players'),where('updatedAt','>=',memberSince)):teamCollection('players'));
+  const rows=await rosterRows();
   assertSession(scope);
-  for(const row of rows.docs){const value=row.data();memberRows.set(row.id,value as Member);if(value.updatedAt instanceof Timestamp&&(!memberSince||value.updatedAt.toMillis()>memberSince.toMillis()))memberSince=value.updatedAt;}
+  for(const row of rows){const value=row.value;const old=memberRows.get(row.id);if(!old||value.version>=old.version)memberRows.set(row.id,value as Member);if(value.updatedAt instanceof Timestamp&&(!memberSince||value.updatedAt.toMillis()>memberSince.toMillis()))memberSince=value.updatedAt;}
   membersCache=[...memberRows.values()];return membersCache;
+}
+
+const PAGE_SIZE=15;
+const pageCursors=new Map<string,QueryDocumentSnapshot>();
+const feedbackCursors=new Map<string,{date:string;name:string}>();
+const playerCache=new Map<string,{matches:Row[];checkedAt:string;watermark:Timestamp|null}>();
+function playerConstraint(id:string){
+  return or(where('sideAIds','array-contains',id),where('sideBIds','array-contains',id));
+}
+async function pageRows(source:ReturnType<typeof teamCollection>, constraints:any[], body:Row, accept:(row:Row)=>Promise<Row|null>){
+  const scope=captureSession();
+  let cursor=body.cursor?pageCursors.get(body.cursor):undefined;
+  if(body.cursor&&!cursor)throw new TeamError('一覧を再読み込みしてください。');
+  const items:Row[]=[];
+  let exhausted=false;
+  while(items.length<PAGE_SIZE&&!exhausted){
+    const requested=PAGE_SIZE-items.length;
+    const filters=constraints.filter(c=>['where','or','and'].includes(c.type));
+    const ordering=constraints.filter(c=>!['where','or','and'].includes(c.type));
+    const bounded=[...ordering,...(cursor?[startAfter(cursor)]:[]),limit(requested)];
+    const batch=await getDocsFromServer(filters.length?query(source,and(...filters),...bounded):query(source,...bounded));
+    assertSession(scope);
+    if(batch.empty){exhausted=true;break;}
+    const accepted=await Promise.all(batch.docs.map(entry=>accept(entry.data())));
+    assertSession(scope);
+    cursor=batch.docs.at(-1);
+    for(const item of accepted)if(item)items.push(item);
+    exhausted=batch.size<requested;
+  }
+  assertSession(scope);
+  const next=!exhausted&&cursor?uuid():null;
+  if(next&&cursor){pageCursors.set(next,cursor);if(pageCursors.size>500)pageCursors.delete(pageCursors.keys().next().value!);}
+  return {items,cursor:next};
+}
+async function matchPage(body:Row){
+  const constraints:any[]=[];
+  if(body.memberId&&body.memberId!=='all')constraints.push(playerConstraint(body.memberId));
+  if(body.category&&body.category!=='all')constraints.push(where('category','==',body.category));
+  if(body.event)constraints.push(where('event','==',body.event));
+  if(!body.event){
+    if(body.from)constraints.push(where('date','>=',body.from));
+    if(body.to)constraints.push(where('date','<=',body.to));
+  }
+  constraints.push(orderBy(body.event?'createdAt':'date','desc'));
+  const term=opponentNameKey(body.query||'');
+  if(term&&!membersCache.length)await allMembers();
+  return pageRows(teamCollection('matches'),constraints,body,async raw=>{
+    if(raw.deletedAt||!inDateRange(raw.date,body.from||'',body.to||''))return null;
+    if(term&&!opponentNameKey([raw.event,raw.memo,...raw.sideAIds.map((id:string)=>membersCache.find(m=>m.id===id)?.name),...raw.sideBIds.map((id:string)=>membersCache.find(m=>m.id===id)?.name),...raw.opponents].join(' ')).includes(term))return null;
+    return decodeMatch(raw);
+  });
+}
+async function playerHistory(body:Row){
+  const id=String(body.id||'');
+  if(body.cached)return playerCache.get(id)||null;
+  const scope=captureSession();
+  const previous=playerCache.get(id);
+  // Read all edits since the last confirmed server timestamp. This also sees
+  // matches that were deleted or edited to remove this player.
+  const source=teamCollection('matches');
+  const rows=await getDocsFromServer(previous?.watermark?query(source,where('updatedAt','>=',previous.watermark)):query(source,playerConstraint(id)));
+  assertSession(scope);
+  const matches=new Map((previous?.watermark?previous.matches:[]).map(m=>[m.id,m]));
+  let watermark=previous?.watermark||null;
+  for(const d of rows.docs){
+    const row=decodeMatch(d.data());
+    if(participates(row,id))matches.set(d.id,row);else matches.delete(d.id);
+    if(row.updatedAt instanceof Timestamp&&(!watermark||row.updatedAt.seconds>watermark.seconds||row.updatedAt.seconds===watermark.seconds&&row.updatedAt.nanoseconds>watermark.nanoseconds))watermark=row.updatedAt;
+  }
+  const value={matches:[...matches.values()],checkedAt:new Date().toISOString(),watermark};
+  playerCache.set(id,value);
+  return value;
+}
+function restProject(){
+  const project=db.app?.options.projectId;
+  return project&&!project.startsWith('demo-')&&auth.currentUser?.getIdToken?project:null;
+}
+async function hasFeedback(id:string,matchId:string){
+  const project=restProject();
+  if(!project)return (await getDoc(feedbackRef(id,matchId))).exists();
+  const path=feedbackRef(id,matchId).path;
+  const token=await auth.currentUser!.getIdToken();
+  const response=await fetch('https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(project)+'/databases/(default)/documents/'+path.split('/').map(encodeURIComponent).join('/')+'?mask.fieldPaths=matchId',{headers:{Authorization:'Bearer '+token}});
+  if(response.status===404)return false;
+  if(!response.ok)throw new TeamError('振り返りの記入状況を確認できません。',503);
+  return true;
+}
+async function projectedFeedbackPage(body:Row,accept:(row:Row)=>Promise<Row|null>){
+  const scope=captureSession(),project=restProject()!;
+  const parent=selectedTeam?'/teams/'+encodeURIComponent(selectedTeam)+'/privateUsers/'+encodeURIComponent(scope.id):'/privateUsers/'+encodeURIComponent(scope.id);
+  const token=await auth.currentUser!.getIdToken();
+  assertSession(scope);
+  const filter=(op:string,value:string)=>({fieldFilter:{field:{fieldPath:'context.date'},op,value:{stringValue:value}}});
+  const filters=[...(body.from?[filter('GREATER_THAN_OR_EQUAL',body.from)]:[]),...(body.to?[filter('LESS_THAN_OR_EQUAL',body.to)]:[])];
+  const fields=['matchId','context','version','ownerMemberId'];
+  if(body.reading)fields.push('goodPoints','improvements','nextAction');
+  let cursor=body.cursor?feedbackCursors.get(body.cursor):undefined;
+  if(body.cursor&&!cursor)throw new TeamError('一覧を再読み込みしてください。');
+  const items:Row[]=[];
+  let exhausted=false;
+  while(items.length<PAGE_SIZE&&!exhausted){
+    const requested=PAGE_SIZE-items.length;
+    const structuredQuery:Row={
+      from:[{collectionId:'feedback'}],select:{fields:fields.map(fieldPath=>({fieldPath}))},
+      orderBy:[{field:{fieldPath:'context.date'},direction:'DESCENDING'},{field:{fieldPath:'__name__'},direction:'DESCENDING'}],
+      limit:requested
+    };
+    if(filters.length)structuredQuery.where={compositeFilter:{op:'AND',filters}};
+    if(cursor)structuredQuery.startAt={values:[{stringValue:cursor.date},{referenceValue:cursor.name}],before:false};
+    const response=await fetch('https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(project)+'/databases/(default)/documents'+parent+':runQuery',{
+      method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({structuredQuery})
+    });
+    if(!response.ok)throw new TeamError('振り返りを取得できません。接続と保存先の設定を確認してください。',503);
+    const rows=(await response.json()).filter((row:any)=>row.document);
+    assertSession(scope);
+    const decoded=rows.map((entry:any)=>({name:entry.document.name,row:Object.fromEntries(Object.entries(entry.document.fields||{}).map(([key,field])=>[key,restValue(field)])) as Row}));
+    const accepted=await Promise.all(decoded.map((entry:{name:string;row:Row})=>accept(entry.row)));
+    assertSession(scope);
+    const last=decoded.at(-1);
+    if(last)cursor={date:last.row.context.date,name:last.name};
+    for(const item of accepted)if(item)items.push(item);
+    exhausted=rows.length<requested;
+  }
+  assertSession(scope);
+  const next=!exhausted&&cursor?uuid():null;
+  if(next&&cursor){feedbackCursors.set(next,cursor);if(feedbackCursors.size>500)feedbackCursors.delete(feedbackCursors.keys().next().value!);}
+  return {items,cursor:next};
+}
+async function feedbackPage(body:Row){
+  const scope=captureSession(),actor=await viewer();
+  assertSession(scope);
+  const accepts=(date:string,people:ReturnType<typeof matchPeople>)=>inDateRange(date,body.from||'',body.to||'')&&matchesPeople(people,body.partnerId||'',body.opponent||'');
+  if(body.pending){
+    const constraints:any[]=[playerConstraint(actor.memberId||'')];
+    if(body.from)constraints.push(where('date','>=',body.from));
+    if(body.to)constraints.push(where('date','<=',body.to));
+    constraints.push(orderBy('date','desc'));
+    return pageRows(teamCollection('matches'),constraints,body,async raw=>{
+      if(raw.deletedAt)return null;
+      const people=matchPeople(raw as any,actor.memberId||'');
+      if(!accepts(raw.date,people))return null;
+      if(await hasFeedback(scope.id,raw.id))return null;
+      assertSession(scope);
+      return {matchId:raw.id,context:await contextOf(decodeMatch(raw)),people};
+    });
+  }
+  const constraints:any[]=[];
+  if(body.from)constraints.push(where('context.date','>=',body.from));
+  if(body.to)constraints.push(where('context.date','<=',body.to));
+  constraints.push(orderBy('context.date','desc'));
+  const accept=async(row:Row)=>{
+    const m=await getDoc(matchRef(row.matchId));
+    const match=m.data();
+    const people=match?matchPeople(match as any,row.ownerMemberId):null;
+    if(!accepts(row.context.date,people))return null;
+    return {matchId:row.matchId,context:decodeMatch(row.context),version:row.version,archived:!match||Boolean(match.deletedAt),people,...(body.reading?{goodPoints:row.goodPoints,improvements:row.improvements,nextAction:row.nextAction}:{})};
+  };
+  return restProject()?projectedFeedbackPage(body,accept):pageRows(teamCollection('privateUsers',scope.id,'feedback'),constraints,body,accept);
+}
+
+async function teamStats(){
+  const scope=captureSession(),source=teamCollection('matches');
+  const [total,external]=await Promise.all([
+    getCountFromServer(query(source,where('deletedAt','==',null))),
+    getDocsFromServer(query(source,where('opponentType','==','external')))
+  ]);
+  assertSession(scope);
+  return {total:total.data().count,matches:external.docs.map(d=>decodeMatch(d.data())).filter(row=>!row.deletedAt)};
 }
 async function bootstrap(){
   const scope=captureSession();
@@ -346,6 +545,11 @@ export async function firebaseRequest<T>(url:string,method:string,raw?:unknown):
       if(typeof body.approve!=='boolean')throw new TeamError('確認結果を選んでください。');
       value=await decideLink(decodeURIComponent(url.split('/')[3]),body.approve);
     }
+    else if(url==='/api/roster'&&method==='GET')value={members:await allMembers(),currentSchoolYear:schoolYear()};
+    else if(url==='/api/team-stats'&&method==='GET')value=await teamStats();
+    else if(url==='/api/match-page'&&method==='GET')value=await matchPage(body);
+    else if(url==='/api/player-history'&&method==='GET')value=await playerHistory(body);
+    else if(url==='/api/feedback-page'&&method==='GET')value=await feedbackPage(body);
     else if(url==='/api/team'&&method==='GET')value=await bootstrap();
     else if(url==='/api/feedback-goal'&&method==='GET')value=await latestFeedbackGoal();
     else if(url.startsWith('/api/feedback')&&method==='GET')value=await journal(url.includes('more=1'));
