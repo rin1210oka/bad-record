@@ -126,6 +126,11 @@ test('新しい取得方式は日付と選手でページを分け、戦績の�
   const second=await call('/api/match-page','GET',{...filters,cursor:first.cursor});assert.equal(second.items.length,2);assert.equal(second.cursor,null);
   const today=await call('/api/match-page','GET',{from:'2026-11-04',to:'2026-11-04'});
   assert.equal(today.items.length,15);assert.ok(today.items.every(row=>row.date==='2026-11-04'));
+  assert.deepEqual(today.items.map(row=>row.id),batch.slice(2).reverse().map(row=>row.id));
+  const remaining=await call('/api/match-page','GET',{from:'2026-11-04',to:'2026-11-04',cursor:today.cursor});
+  assert.deepEqual(remaining.items.map(row=>row.id),[batch[1].id,batch[0].id]);
+  const all=await call('/api/match-page','GET',{});
+  assert.deepEqual(all.items.map(row=>row.id),today.items.map(row=>row.id));
   const detail=await call('/api/player-history','GET',{id:member.id});assert.equal(detail.matches.length,18);
   await env.withSecurityRulesDisabled(async c=>updateDoc(doc(c.firestore(),'matches',batch[0].id),{deletedAt:serverTimestamp(),updatedAt:serverTimestamp()}));
   const cached=await call('/api/player-history','GET',{id:member.id,cached:true});assert.equal(cached.matches.length,18);

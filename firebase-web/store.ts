@@ -293,7 +293,8 @@ async function matchPage(body:Row){
     if(body.from)constraints.push(where('date','>=',body.from));
     if(body.to)constraints.push(where('date','<=',body.to));
   }
-  constraints.push(orderBy(body.event?'createdAt':'date','desc'));
+  if(!body.event)constraints.push(orderBy('date','desc'));
+  constraints.push(orderBy('createdAt','desc'));
   const term=opponentNameKey(body.query||'');
   if(term&&!membersCache.length)await allMembers();
   return pageRows(teamCollection('matches'),constraints,body,async raw=>{
